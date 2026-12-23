@@ -168,13 +168,13 @@ def check(model, workers, cache=CACHE):
                           weights_sha256=WEIGHT_HASH), indent=2))
 
 
-def get_features(path, config, model, args, cache=CACHE):
+def get_features(path, config, model, args, cache=CACHE, read_caches=()):
     key = digest(path)
-    cache_file = CACHE / f"{config}_{key}.npy"
+    filename = f"{config}_{key}.npy"
     # Shared content-addressed features may be read by an isolated comparison.
     # All new features and KID draws go only to the designated output tree.
-    if not cache_file.exists():
-        cache_file = cache / cache_file.name
+    cache_file = next((d / filename for d in (CACHE, *read_caches) if (d / filename).exists()),
+                      cache / filename)
     if not cache_file.exists():
         images = np.load(path, allow_pickle=False, mmap_mode="r")
         if images.shape != (N, 3, 32, 32) or images.dtype != np.uint8:
@@ -205,7 +205,9 @@ def source(token):
 
 
 @torch.no_grad()
-def main(argv=None, *, output=OUT):
+def main(argv=None, *, output=OUT, real_split="test", feature_cache=None, read_caches=()):
+    if real_split not in ("test", "reference"):
+        raise ValueError("Expected the official test or disjoint validation reference")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("runs", nargs="*", help="reference, A/last, A/best, runs/B/last/images.npy, ...")
     parser.add_argument("--check", action="store_true", help="check on synthetic data only")
@@ -216,7 +218,11 @@ def main(argv=None, *, output=OUT):
         parser.error("Specify run names or --check.")
     torch.set_num_threads(4)
     torch.backends.cudnn.allow_tf32 = torch.backends.cuda.matmul.allow_tf32 = False
-    cache = output / "features"
+    # Features can be shared between comparisons. KID draws depend on both
+    # populations and must stay separate for each choice of real split.
+    draws = output / "features"
+    draws.mkdir(parents=True, exist_ok=True)
+    cache = feature_cache or draws
     cache.mkdir(parents=True, exist_ok=True)
     if args.check:
         return check(load_model(8, 21), args.workers, cache)
@@ -239,14 +245,15 @@ def main(argv=None, *, output=OUT):
     if table.exists():
         with table.open(encoding="utf-8", newline="") as file:
             rows = {row["model"]: row for row in csv.DictReader(file)}
-    real, real_hash = get_features(Path("data/test.npy"), config, model, args, cache)
-    if any(row["protocol"] != config or row["test_sha256"] != real_hash for row in rows.values()):
-        raise ValueError("Existing results use a different protocol/test set; do not merge.")
+    real_key = real_split + "_sha256"
+    real, real_hash = get_features(Path(f"data/{real_split}.npy"), config, model, args, cache, read_caches)
+    if any(row["protocol"] != config or row.get(real_key) != real_hash for row in rows.values()):
+        raise ValueError("Existing results use a different protocol or real split; do not merge.")
     (output / "external.json").write_text(json.dumps(protocol, indent=2), encoding="utf-8")
     ref = reference_stats(real)
     for token in args.runs:
         name, path = source(token)
-        fake, key = get_features(path, config, model, args, cache)
+        fake, key = get_features(path, config, model, args, cache, read_caches)
         if name in rows and rows[name]["images_sha256"] != key:
             raise ValueError(f"{name} changed: use a new run directory.")
         distance = frechet(ref, fake)
@@ -255,10 +262,10 @@ def main(argv=None, *, output=OUT):
             raise ValueError(f"Non-finite metrics for {name}")
         row = dict(model=name, n=N, fid=distance, kid=float(estimates.mean()),
                    kid_std=float(estimates.std(ddof=1)), protocol=config,
-                   test_sha256=real_hash, images_sha256=key)
+                   **{real_key: real_hash}, images_sha256=key)
         print(json.dumps(row), flush=True)
         rows[name] = row
-        np.savetxt(cache / f"kid_{config}_{key}.csv", estimates, header="kid", comments="")
+        np.savetxt(draws / f"kid_{config}_{key}.csv", estimates, header="kid", comments="")
         temp = table.with_suffix(".tmp")
         with temp.open("w", newline="", encoding="utf-8") as file:
             writer = csv.DictWriter(file, fieldnames=list(row))

@@ -75,6 +75,13 @@ class Generator(Prototype):
         nn.init.normal_(self.rgb.weight, std=1/math.sqrt(96*9))
         nn.init.zeros_(self.rgb.bias)
 
+    def first_cf(self, u):
+        # Collapse only the two independent Gaussians before the first site gate.
+        first = self.layers[0]
+        mean = first.conv(self.mu[None])
+        var = F.conv2d((2*self.log_sd).exp()[None], first.conv.weight.square(), groups=128)
+        return cis(u * mean) * torch.exp(-.5 * u.square() * var)
+
     def cf(self, t):
         t = t.reshape(-1, 3, 32, 32)
         u = F.conv_transpose2d(t, self.rgb.weight, padding=1)
@@ -86,10 +93,7 @@ class Generator(Prototype):
             phases.append(phase)
             u = block.adjoint(u)
 
-        # Collapse only the two independent Gaussians before the first site gate.
-        mean = first.conv(self.mu[None])
-        var = F.conv2d((2*self.log_sd).exp()[None], first.conv.weight.square(), groups=128)
-        z = cis(u * mean) * torch.exp(-.5 * u.square() * var)
+        z = self.first_cf(u)
         h = product(first.activate_cf(z).flatten(2))
         # A factor now represents a whole child. Merge 8, then 2, then 2.
         for block, phase in zip(blocks, reversed(phases)):

@@ -60,11 +60,11 @@ def calibrate(x, out):
 class Step:
     """Capture only fixed-shape CF objective and its exact autograd backward.
     Data/normal draws, error checks, clipping and optimizer stay outside."""
-    def __init__(self, model, x, capture=True):
+    def __init__(self, model, x, capture=True, *, batch_size=128):
         self.model, self.x = model, x
         self.rx, self.rt = generator('cuda',19), generator('cuda',20)
         self.opt = torch.optim.Adam(model.parameters(),lr=.0002,betas=(.9,.99),eps=1e-8,fused=True)
-        self.batch = torch.zeros(128,3072,device='cuda')
+        self.batch = torch.zeros(batch_size,3072,device='cuda')
         self.t = torch.zeros(256,3072,device='cuda')
         self.graph = None
         if capture:
@@ -84,7 +84,8 @@ class Step:
         self.loss.backward()
 
     def update(self,sigma):
-        ix=torch.randint(len(self.x),(128,),device='cuda',generator=self.rx)
+        ix=torch.randint(len(self.x),(len(self.batch),),device='cuda',generator=self.rx)
+        self.indices=ix
         self.batch.copy_(norm(self.x[ix]).flatten(1))
         self.t.normal_(generator=self.rt).div_(math.sqrt(2)*sigma)
         if self.graph is None: self.backward()
@@ -98,6 +99,9 @@ class Step:
                     cpu_rng=torch.get_rng_state(), cuda_rng=torch.cuda.get_rng_state())
 
     def restore(self,state):
+        if 'config' in state:
+            assert state['config']['batch'] == len(self.batch)
+            assert state['config']['freq'] == len(self.t)
         self.model.load_state_dict(state['model'])
         self.opt.load_state_dict(state['adam'])
         self.rx.set_state(state['x_rng'])

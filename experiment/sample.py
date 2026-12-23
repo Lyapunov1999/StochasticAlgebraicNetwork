@@ -5,7 +5,10 @@ from .train import setup, Generator, grid, preview, pixels, torch, np, Path, Ima
 def read_model(path):
     state=torch.load(path,map_location='cpu',weights_only=True)
     c=state['config']
-    if c.get('variant') == 'G':
+    if c.get('variant') in ('K', 'J'):
+        from .count_cnn import Generator as CountGenerator
+        model=CountGenerator(c['variant'])
+    elif c.get('variant') == 'G':
         from .grouped_cnn import Generator as GroupedGenerator
         model=GroupedGenerator(c['drop'],c['extra'])
     elif 'drop' in c:
@@ -28,7 +31,7 @@ def generate(path, out=None, seed=217, n=10000):
         np.testing.assert_array_equal(np.asarray(Image.open(original)),np.asarray(Image.open(out/'fixed.png')))
     torch.manual_seed(seed+100)
     grid(pixels(model.sample(64)),out/'fresh.png')
-    batch=128
+    batch=getattr(model, 'sample_batch', 128)
     for _ in range(8): model.sample(batch)
     torch.manual_seed(seed)
     torch.cuda.synchronize()
