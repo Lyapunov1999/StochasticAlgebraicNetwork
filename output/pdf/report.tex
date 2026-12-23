@@ -1,0 +1,546 @@
+\documentclass[a4paper,11pt]{article}
+\usepackage[margin=26mm,top=25mm,bottom=26mm]{geometry}
+\usepackage{amsmath,amssymb,booktabs,graphicx}
+\pagestyle{plain}
+\raggedbottom
+\setlength{\parindent}{1.3em}
+\setlength{\parskip}{3pt}
+\setlength{\abovedisplayskip}{8pt}
+\setlength{\belowdisplayskip}{8pt}
+\setlength{\emergencystretch}{1em}
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\ii}{\mathrm{i}}
+\newcommand{\cf}{\varphi}
+\newcommand{\topic}[1]{\par\medskip\noindent\textbf{#1}\enspace}
+% The supplied grids are lossless 256 x 256 PNGs. Display consecutive
+% samples from the first row; the underlying grids are left intact.
+\newcommand{\eight}[1]{\includegraphics[trim=0 224bp 0 0,clip,width=.79\linewidth]{figures/#1.png}}
+\newcommand{\four}[1]{\includegraphics[trim=0 224bp 128bp 0,clip,width=.32\linewidth]{figures/#1.png}}
+\begin{document}
+\begin{center}
+{\LARGE\bfseries Stochastic Algebraic Networks for Image Generation\par}
+\smallskip
+{\large Learning a Joint Characteristic Function on CelebA32\par}
+\end{center}
+
+\begin{abstract}
+Can a generator learn face images without drawing a single synthetic image to
+estimate its training loss? We study a convolutional network that adds a random
+number of independent copies of each hidden feature group. Its joint
+characteristic function can be evaluated exactly at any frequency, while a
+separate sampler draws from the same distribution. On $32\times32$ CelebA,
+random summation reduces Fr\'echet Inception Distance (FID) from 283.57 to
+264.19 relative to a gated control. A larger grouped network reaches 237.07.
+With larger batches and less smoothing late in training, it reaches 222.88,
+still far above 29.74 for a local DCGAN. The best-scoring random-sum model
+produces strong green-channel edges only 59\% as often as real images do.
+\end{abstract}
+
+\section{Introduction}
+A generator can match the average color of a face and still fail to put an eye
+beside the bridge of a nose. The distinction is one of dependence: matching
+the distribution of every pixel separately does not specify how pixels vary
+together. A joint characteristic function (CF) describes the distribution of
+every linear projection of the image. In principle, those projections
+determine the entire image distribution. In practice, training sees only a
+small subset of them.
+
+\topic{Related work.}
+A deep convolutional generative adversarial network (DCGAN) learns a
+discriminator to distinguish generated images from real ones \cite{dcgan}.
+A different approach compares the two distributions through
+their characteristic functions. Ansari et al.\ estimate both functions from
+samples and learn where to evaluate the discrepancy \cite{cfgan}.
+Characteristic circuits show how structural restrictions make multivariate
+CFs tractable \cite{circuits}. Here we impose restrictions on convolutional
+connectivity and use probability generating functions to represent random
+sums. The data side still requires samples, but the model side integrates
+over its latent variables and discrete choices analytically.
+
+Other work on low-resolution faces illustrates why a local control matters.
+Sennesh et al.\ report CelebA32 FIDs of $100\pm2.7$ for particle gradient
+descent and $82.7\pm0.9$ for divide-and-conquer predictive coding
+\cite[Table 3]{dcpc}. Their training budgets differ, and the image
+preprocessing and reference sets for those scores cannot be matched to
+ours from the reported details. We use those numbers as context only and
+train a DCGAN on the same images as the random-sum models.
+
+\topic{Questions and contributions.}
+First, we derive a layer that can be evaluated both as a probability law and
+as a sampling procedure. Agreement between the two is testable independently
+of image quality. Second, we isolate the effects of zero gates and extra
+summands, then compare two ways to spend roughly one million parameters:
+wider independent inputs or more mixing within groups. Third, we vary the
+count law, the primitive distribution and the smoothing scale. A paired
+design separates the effect of changing the final scale from the history of
+the first 8,000 updates.
+
+The main empirical question is whether better agreement on random projections
+also means better images. We therefore evaluate the raw model law, rendered
+images and local intensity differences separately. These measurements
+sometimes rank the same two models in opposite orders.
+\newpage
+\section{Stochastic Algebraic Layers}
+
+Each hidden unit represents a random vector, not necessarily a scalar. It
+may contain one pixel, an entire feature map or several maps. The object we
+propagate during training is its joint CF. For $X\in\R^d$ and a real
+frequency $t\in\R^d$, define
+\begin{equation}
+  \cf_X(t)=\E\!\left[e^{\ii t^\top X}\right]
+  =\E[\cos(t^\top X)]+\ii\,\E[\sin(t^\top X)] .
+\end{equation}
+Even when $X$ has no density, this expectation exists because the integrand
+has modulus one. At a fixed $t$ the entire vector contributes to one complex
+number. For example, $t=a(e_j-e_k)$ probes the difference between two
+coordinates, including the dependence between them.
+
+\topic{Affine transformations and independent inputs.}
+Let $H_1,\ldots,H_m$ be independent child vectors, and let a single copy of
+the next feature be $Y=b+\sum_{j=1}^m A_jH_j$. Substitution in (1) gives
+\begin{equation}
+ z(t)=\cf_Y(t)=e^{\ii t^\top b}
+             \prod_{j=1}^{m}\cf_{H_j}(A_j^\top t).
+\end{equation}
+The transpose transfers the query to each child. The product follows from
+independence \emph{between} children; no assumption is made about coordinates
+within a child. For independent Gaussian inputs with means $\mu_k$ and
+standard deviations $s_k$, the recursion starts from
+$\cf_X(u)=\exp\{\ii u^\top\mu-\tfrac12\sum_k s_k^2u_k^2\}$.
+
+\topic{Random sums as activations.}
+Draw a nonnegative integer $N$ independently of i.i.d.\ copies $Y_1,Y_2,\ldots$
+of $Y$, and set $S=\sum_{\ell=1}^N Y_\ell$, with an empty sum equal to zero.
+Conditional on $N=n$, the CF is $z(t)^n$. Averaging over the count gives
+\begin{equation}
+ \cf_S(t)=F_N(z(t)),\qquad
+ F_N(z)=\E[z^N]=\sum_{n=0}^{\infty}\Pr(N=n)z^n .
+\end{equation}
+This probability generating function (PGF) converges absolutely for
+$|z|\leq1$. It acts on the feature's \emph{distribution}, rather than
+applying a pointwise nonlinearity to its sampled values. The base network
+keeps a feature with probability $1-\delta$ and, if kept, adds a second
+independent copy with probability $p$. Its effective count has PGF
+\begin{equation}
+ F_N(z)=\delta+(1-\delta)\big[(1-p)z+pz^2\big].
+\end{equation}
+We fix $\delta=0.05$ and initialize each learned sigmoid probability at
+$p=0.25$. The gate remains active at inference. Setting $p=\delta=0$
+recovers an affine Gaussian network when the inputs are Gaussian.
+
+\topic{Why the copies matter.}
+If $Y$ has mean $m$ and covariance $\Sigma$, conditioning on the count yields
+\begin{equation}
+ \E[S]=\E[N]m,\qquad
+ \operatorname{Cov}(S)=\E[N]\Sigma+\operatorname{Var}(N)mm^\top .
+\end{equation}
+A shared count can therefore couple coordinates even if $\Sigma$ is diagonal.
+For $N=2$, independent copies give covariance $2\Sigma$ and CF $z(t)^2$.
+Reusing the same draw gives $4\Sigma$ and $z(2t)$ instead. Each selected
+copy must also contribute its own bias: the conditional bias is $nb$, not $b$.
+
+For a standard normal summand, (4) initially puts 5\% of the mass at zero,
+71.25\% on a standard normal component and 23.75\% on a normal component
+of variance two. This mixture is non-Gaussian without a rectifier.
+\newpage
+\section{Network Architecture and Sampling}
+
+The generator starts with $256\times4\times4$ independent Gaussian variables,
+each with a learned mean and log standard deviation. A $1\times1$ convolution
+combines disjoint pairs of channels at each site. Three stages then double
+the spatial resolution by nearest-neighbor replication followed by a
+stride-one, zero-padded $3\times3$ convolution. Each of the four stages ends
+with a random sum. A final affine $3\times3$ convolution mixes all remaining
+channels into RGB without a gate, a sigmoid or a hyperbolic tangent.
+
+\begin{center}
+\small
+Table 1: Channels and independent output groups in the small (A) and grouped (G) networks.\par
+\smallskip
+\begin{tabular}{@{}lrrrrl@{}}
+\toprule
+& \multicolumn{2}{c}{Model A} & \multicolumn{2}{c}{Model G} & \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+Output size & Channels & Groups & Channels & Groups & One count per\\
+\midrule
+$4\times4$   &128&128&128&128& Site and channel\\
+$8\times8$   &64&64&896&16& Group\\
+$16\times16$ &32&32&896&8& Group\\
+$32\times32$ &16&16&96&4& Group\\
+RGB          &3&\multicolumn{1}{c}{--}&3&\multicolumn{1}{c}{--}& No count\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\topic{Where factorization is valid.}
+In A, each group is one map. In G, an $8\times8$ group receives eight
+independent maps and produces 56 channels. Those 56 channels share inputs
+and a count, so the next layer must treat them as a \emph{single} random
+vector. Each later group consumes two complete child groups. This gives
+more scope for channels to interact while keeping different parent groups
+independent. Shared deterministic weights alone do not create dependence;
+reusing the same random input across groups would.
+
+\topic{Evaluating a frequency.}
+Start with a query $t$ shaped like an RGB image. Move backward through the
+readout and each linear block, saving the frequency at each output for its
+bias phase. If the forward map is convolution $C$ after replication $U$,
+its adjoint is $U^\top C^\top$: a transposed convolution followed by a
+$2\times2$ \emph{sum}, not an average. The four replicated pixels all
+contribute to the coefficient of their shared input.
+
+At the leaves, evaluate the Gaussian factors. Moving forward, multiply
+independent child factors, insert the bias phase and apply the PGF. Only at
+the first layer can we multiply over spatial sites after applying the PGF.
+At higher resolutions, neighboring receptive fields overlap. The readout
+combines the final group factors and its own bias phase into one joint CF
+value for all 3,072 coordinates.
+
+The implementation multiplies factors in a balanced tree. This avoids
+recovering a partial product by division: if one factor is zero, its own
+derivative can still contribute even though the full product vanishes.
+
+\topic{Drawing an image.}
+For A and G the maximum count is two. The sampler starts with 16 independent
+input tensors per image and processes pairs in parallel:
+\[
+  16\ \xrightarrow{4\times4}\ 8\
+  \xrightarrow{8\times8}\ 4\
+  \xrightarrow{16\times16}\ 2\
+  \xrightarrow{32\times32}\ 1\ \longrightarrow\ \mathrm{RGB}.
+\]
+Each pair supplies two independent affine outputs. The count selects zero,
+one or both, using a single choice for all coordinates of the specified unit.
+The sampler and the CF use the same parameters. Only the sampler needs to
+materialize the copies; the CF represents their joint contribution by powers.
+\newpage
+\section{Training and Optimization}
+
+Let $P$ be the empirical distribution of training images and $Q_\theta$ the
+raw generator law. Each update draws $B$ images $x_b$ with replacement
+from $P$ and $M=256$ independent frequencies. The data target is an
+empirical CF. We evaluate the model at exactly the same frequencies:
+\begin{gather}
+ t_j=\frac{Z_j}{\sqrt{2}\,\sigma},\qquad Z_j\sim\mathcal{N}(0,I_{3072}),
+ \qquad\widehat\cf_B(t_j)=\frac1B\sum_{b=1}^B e^{\ii t_j^\top x_b}, \nonumber\\
+ \widehat L_\sigma(\theta)
+ =\frac1M\sum_{j=1}^{M}\left|\cf_{Q_\theta}(t_j)-\widehat\cf_B(t_j)\right|^2 .
+ \label{eq:loss}
+\end{gather}
+The squared modulus adds the squared real and imaginary errors. The model
+term is analytic, so no generated batch or gradient estimator for discrete
+draws is needed. The finite image and frequency samples still make the
+objective stochastic.
+
+\topic{What the scale controls.}
+Averaging $\exp(\ii t^\top(x-y))$ over the Gaussian frequency law gives
+\begin{equation}
+ k_\sigma(x,y)=\exp\!\left(-\frac{\|x-y\|_2^2}{4\sigma^2}\right).
+\end{equation}
+Expanding $\E_t|\cf_Q(t)-\cf_P(t)|^2$ therefore yields the squared maximum
+mean discrepancy \cite{mmd}: the two within-distribution kernel expectations
+minus twice the cross-distribution expectation. Sampling already supplies
+the Gaussian weight. A large $\sigma$ emphasizes frequencies near zero;
+a smaller $\sigma$ probes farther from zero, where phase cancellation can
+make the data signal weak. Changing the radius does not preferentially
+select spatial edges.
+
+\topic{Calibrating the target signal.}
+Since $|e^{\ii t^\top x}|=1$, the mean squared sampling error at fixed $t$
+is $(1-|\cf_P(t)|^2)/B$. This adds a parameter-independent term to the
+expected loss. Define the signal power and the ratio of average signal to
+average noise by
+\begin{equation}
+ P_\sigma=\E_t|\cf_P(t)|^2=\E_{X,X'\,\mathrm{i.i.d.}\sim P}k_\sigma(X,X'),
+ \qquad \mathrm{SNR}_B=\frac{B P_\sigma}{1-P_\sigma}.
+\end{equation}
+We estimated power on 8,192 fixed training pairs and solved for $\sigma$
+by bisection. Setting $\mathrm{SNR}_B=10$ gives $P_\sigma=10/(B+10)$.
+This measures the precision of the target CF, not the gradient.
+
+\begin{center}
+\small
+Table 2: Calibration on the same image pairs for both batch sizes.\par
+\smallskip
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Scale & $\sigma$ & $P_\sigma$ & $\mathrm{SNR}_{128}$ & $\mathrm{SNR}_{1024}$\\
+\midrule
+Initial &40.7131&0.800000&512&4,096\\
+Original endpoint &10.5602&0.072464&10&80\\
+Smaller endpoint &7.2630&0.009671&1.25&10\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\topic{Schedule and updates.}
+The original schedule interpolates linearly in $\log\sigma$ from 40.7131
+to 10.5602 over 8,000 steps, then holds for 2,000. We differentiate
+(\ref{eq:loss}) by automatic differentiation, clip the global gradient
+norm at 1 and use Adam with learning rate $2\times10^{-4}$,
+$\beta=(0.9,0.99)$ and $\epsilon=10^{-8}$. The gradient before clipping
+is unbiased for the fixed-scale objective under differentiation through
+the expectation. This statement does not extend to the Adam update.
+\newpage
+\section{Experimental Setup and Ablations}
+
+\topic{Data.}
+We used the official partitions of aligned CelebA \cite{celeba}:
+162,770 training, 19,867 validation and 19,962 test images. We took a
+central $140\times140$ crop, resized it to $32\times32$ with Lanczos
+interpolation and mapped RGB bytes to $[-1,1]$ without augmentation.
+All training images were retained. After excluding 50 duplicate copies
+from the held-out pools, we drew 2,000 validation images for model selection,
+10,000 separate validation images as a real reference and 10,000 test
+images. The four sets shared no byte-identical resized images.
+
+\topic{Evaluation.}
+Every 500 steps after initialization, we measured CF mean squared error
+(MSE) on 512 fixed directions at three scales: the initial and original
+terminal scales and their geometric mean. The lowest three-scale average
+selected the validation checkpoint. Test CF uses 1,024 fresh directions
+and the same scales. Both compare the \emph{unclipped} law with real data.
+For image metrics we instead clipped 10,000 consecutive samples to $[-1,1]$,
+rounded them to RGB bytes and used Clean-FID's resizing protocol and
+2,048-dimensional Inception features \cite{clean}. We report FID \cite{fid}
+and unscaled Kernel Inception Distance (KID) \cite{kid}, averaging KID
+over 100 subsets of 1,000 images per side. Lower is better for all three metrics.
+
+\topic{Does the sampler implement the formula?}
+For $n$ independent draws, the expected squared CF error averaged over
+queries is $\operatorname{mean}_t(1-|\cf(t)|^2)/n$. With 8,192 draws and
+48 frequencies, the prototype's root MSE was 0.00819 versus 0.00782
+predicted. The optimized implementation gave 0.00696 versus 0.00738.
+Adjoint inner products agreed within $2.85\times10^{-14}$ in double
+precision. Tests also covered the affine Gaussian limit, conjugate symmetry,
+finite-difference gradients and replay from step 100 to 500. At all six
+large-batch endpoints, observed root MSE ranged from 0.66 to 1.30 times
+the predicted value across whole-image, patch, edge and color probes.
+
+\begin{center}
+\small
+Table 3: Small networks at step 10,000 ($B=128$). A learned extra-copy probability\\
+starts at 0.25; \emph{off} fixes it at zero. R ends at $\sigma=14.1468$ instead of 10.5602.\par
+\smallskip
+\begin{tabular}{@{}llccrrr@{}}
+\toprule
+ID & Variant & Zero gate & Extra copy & Test CF MSE & FID & KID\\
+\midrule
+A & Full model & 5\% & Learned & .006118 & 264.19 & .335624\\
+B & Gate only & 5\% & Off & .006170 & 283.57 & .370503\\
+D & Affine Gaussian & None & Off & .008588 & 297.31 & .393114\\
+E & Sum only & None & Learned & .005014 & 268.69 & .339343\\
+R & Higher final power & 5\% & Learned & .004578 & 262.54 & .331442\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\topic{What changed?}
+Allowing a second independent copy improved FID by 19.38 with the gate
+(B to A) and 28.62 without it (D to E). The gate had a less consistent
+effect: A beat E on FID but lost on CF error. R raised the terminal target
+power to 0.20. Relative to A, test CF error fell by a quarter, yet FID
+improved by only 1.65. The models shared initial affine parameters and
+random streams for images and directions. These are single-seed contrasts,
+not estimates of variation across training runs.
+
+A's validation MSE fell from .302238 to .005531 at step 7,500, then rose
+to .007817 even as the finest-scale error fell from .006107 to .004784.
+The four layer averages of $p$ stayed near their initial value of .25,
+ending between .244 and .248.
+
+\par\medskip\noindent{\footnotesize\textit{Experiment record.}
+The results trace to the prototype (\texttt{89e13a8}), small models and
+DCGAN (\texttt{04d0c18}), grouped model (\texttt{3418e7d}) and paired scale
+study (\texttt{81f0e4d}). The additional W run in Section 6 comes from the
+local \texttt{CelebA32\_scale.zip} archive, not a separate commit.\par}
+\newpage
+\section{Scaling the Architecture}
+
+Model A has 11,379 parameters, of which 8,192 describe Gaussian inputs.
+Two larger designs allocate capacity differently. The archived width
+experiment W increases the input to 32,768 channels and uses hidden widths
+8,192, 256, 64 and 32. Each output map still receives disjoint inputs.
+About 89\% of W's parameters describe Gaussian means and scales. Many
+settings are equivalent: the first affine projection of four independent
+Gaussians is determined by just one mean and variance per site.
+
+Model G keeps A's input size but places 1,163,808 weights in $3\times3$
+convolutions. It has only 156 count logits, versus 240 in A, because
+entire groups share a decision. This comparison changes connectivity and
+the scope of each decision as well as parameter count.
+
+\begin{center}
+\small
+Table 4: Step 10,000, batch 128. Time is training wall time on an RTX 5080 Laptop GPU.\\
+The parameter column counts generators only. The last row compares two real sets.\par
+\smallskip
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Generator & Parameters & Test CF MSE & FID & KID & Seconds\\
+\midrule
+A: Small & 11,379 & .006118 &264.19 &.335624 &52.68\\
+W: Wide & 1,175,907 & .004522 &234.94 &.287135 &132.21\\
+G: Grouped &1,174,431 & .004064 &237.07 &.304211 &404.86\\
+C: DCGAN &1,068,928 & -- &29.74 &.022845 &142.07\\
+Real reference & -- & -- &2.77 &.000173 &--\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{center}
+\small
+\begin{tabular}{@{}r@{\quad}c@{}}
+A & \raisebox{-.43\height}{\eight{A}}\\[2pt]
+W & \raisebox{-.43\height}{\eight{W}}\\[2pt]
+G & \raisebox{-.43\height}{\eight{G}}\\[2pt]
+C & \raisebox{-.43\height}{\eight{C}}
+\end{tabular}\par
+\smallskip
+Figure 1: First eight evaluation samples per model (seed 217), in order, without selection.\\
+Columns do not represent the same identity across architectures.
+\end{center}
+
+\topic{Image quality.}
+W and G more often place dark eye regions inside a face outline than A.
+W scores slightly better on FID, yet exhibits conspicuous red and green
+patches. For same-pixel red minus green at frequency 4, CF MSE is .15844
+for W, .03451 for G and .00024 for the real reference. The validation rule
+selected step 7,500 for A, W and G, yielding FIDs of 262.34, 242.71 and
+255.75. Thus G's advantage over A shrinks from 27.12 to 6.59 at selection.
+
+\topic{Adversarial control.}
+DCGAN maps 100 Gaussian coordinates to RGB through transposed convolutions
+with a final $\tanh$. Its eyes and mouths are more distinct, though some
+faces are distorted. Each step updates a 663,296-parameter discriminator
+and then the generator. The real minibatches and step count match A;
+neither total parameters nor computation are matched.
+\newpage
+\section{Count Distributions and Smoothing Scales}
+
+\topic{Three generators.}
+We raised $B$ from 128 to 1,024 while keeping 256 frequencies. G retains
+(4). K removes the zero gate and uses a shifted negative binomial count at
+each first-layer site, followed by counts on $\{1,2,3,4\}$ in each later group:
+\[
+ F_{\rm site}(z)=z\left[1+\frac{\lambda}{r}(1-z)\right]^{-r},
+ \qquad F_{\rm group}(z)=\sum_{n=1}^4\pi_n z^n .
+\]
+The initial values $\lambda=3/16$, $r=45/83$ and
+$\pi=(.8525,.1175,.02,.01)$ match G's $\E[N]=1.1875$ and
+$\E[N^2]=1.6625$. The parameters are learned. J differs from K only by
+replacing each standard normal innovation with a standardized Gamma draw:
+\[
+ V\sim\mathrm{Gamma}(2,\mathrm{rate}=1),\qquad
+ X=(V-2)/\sqrt{2},\qquad
+ \cf_X(u)=e^{-\ii\sqrt{2}u}(1-\ii u/\sqrt{2})^{-2}.
+\]
+Given a shared count $n$, J draws an independent $\mathrm{Gamma}(2n,1)$
+sum for each input. The upper layers merge $64\to16\to4\to1$ copies.
+
+\topic{Three pairs, six endpoints.}
+At step 8,000 we copied each model, Adam state and random streams into
+two branches. One held $\sigma=10.5602$; the other annealed to 7.2630 by
+step 9,000 and held for 1,000 steps. Of six validation minima, five
+preceded the split. We fixed all six final checkpoints before testing.
+
+\begin{center}
+\small
+Table 5: Test results at step 10,000. CF columns give MSE averaged over the original\\
+three scales and at 7.2630 alone. Outside is the fraction of raw RGB values beyond $[-1,1]$.\par
+\smallskip
+\begin{tabular}{@{}llrrrrr@{}}
+\toprule
+Model & End scale & FID & KID & CF (three) & CF (7.2630) & Outside\\
+\midrule
+G & Original & 241.07 & .303259 & .002183 & .001270 & 9.42\%\\
+G & Smaller  & 222.88 & .274441 & .005275 & .001086 & 10.54\%\\
+\addlinespace[2pt]
+K & Original & 230.69 & .290270 & .004002 & .001790 & 11.56\%\\
+K & Smaller  & 226.23 & .277626 & .010710 & .001191 & 15.00\%\\
+\addlinespace[2pt]
+J & Original & 231.47 & .291373 & .004027 & .001791 & 11.71\%\\
+J & Smaller  & 226.97 & .278918 & .010701 & .001191 & 15.31\%\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{center}
+\small
+\begin{tabular}{@{}rcc@{}}
+ & Original scale & Smaller scale\\
+G & \raisebox{-.43\height}{\four{G_old}} & \raisebox{-.43\height}{\four{G_new}}\\[1pt]
+K & \raisebox{-.43\height}{\four{K_old}} & \raisebox{-.43\height}{\four{K_new}}\\[1pt]
+J & \raisebox{-.43\height}{\four{J_old}} & \raisebox{-.43\height}{\four{J_new}}
+\end{tabular}\par
+\smallskip
+Figure 2: First four evaluation samples per endpoint (seed 217).
+\end{center}
+
+Increasing G's batch alone cut three-scale MSE by 46.3\% but raised FID
+by 4.00. The smaller scale lowered FID by 18.19, 4.46 and 4.50 for G, K
+and J. In every pair, KID and small-scale MSE improved while three-scale
+MSE and clipping worsened. K beat G on FID only at the original scale.
+Gamma inputs did not improve on K.
+\newpage
+\section{Discussion and Conclusion}
+
+\topic{Are the outputs nearly Gaussian?}
+Conditional on all counts, G and K are affine transformations of Gaussian
+inputs. Their marginal laws are mixtures and need not be Gaussian. For any
+Gaussian projection with mean $m$ and variance $v$,
+$\cf(t)=\exp(\ii m-v/2)$ and $\cf(2t)=\exp(2\ii m-2v)$. Hence the residual
+\[
+  R(t)=\cf(2t)-\cf(t)^2|\cf(t)|^2
+\]
+vanishes. A nonzero population residual rules out a Gaussian projection;
+a small value at a few frequencies does not establish Gaussianity.
+
+We compared the analytic residual with an empirical estimate pooled from
+two disjoint sets of 65,536 training images. Across all 992 horizontal
+green-channel differences at frequency 4, the root mean square of $R$ was
+.1928 for real images but only .0429 for G at the smaller scale. The RMS
+of their complex difference was .1614, compared with .0042 between real
+halves. K and J had gaps of .1620 and .1618. Both allowed larger counts,
+but their final groups selected three or more copies only about 2.3\%
+of the time. At the smaller scale on
+whole images, the real residual itself (.0042) fell below the split-sample
+difference (.0054), making that probe inconclusive.
+
+\topic{Blur and diversity.}
+After quantization, the fraction of horizontal green differences with
+magnitude at least .30 rose from 5.58\% to 7.78\% when G's final scale
+decreased, versus 13.24\% on the test set. Meanwhile, the covariance
+participation ratio $(\operatorname{tr}C)^2/\operatorname{tr}(C^2)$ fell
+from 7.08 to 6.53, versus 9.75 for real images. Two of G's four final
+groups supplied 90.6\% of raw RGB variance at the smaller scale. No exact
+duplicates appeared within any of the six 10,000-image sets, but that
+does not establish diversity of identity or pose.
+
+\topic{Limitations and conclusion.}
+We tested one training seed, dataset and resolution. Larger batches use
+eight times as many image draws per step, and clipping changes the law
+being scored. Exact CF training captured coarse face structure but fell
+well short of DCGAN on image quality. Dense random directions rarely
+isolate a particular pixel pair. A useful next experiment would replace
+some directions with local contrasts at the same frequency budget and
+test on unseen contrasts across multiple seeds.
+
+\begingroup
+\small
+\begin{thebibliography}{9}
+\setlength{\itemsep}{1pt}
+\setlength{\parskip}{0pt}
+\bibitem{dcgan} A. Radford, L. Metz and S. Chintala. Unsupervised representation learning with deep convolutional generative adversarial networks. \emph{ICLR}, 2016.
+\bibitem{cfgan} A. F. Ansari, J. Scarlett and H. Soh. A characteristic function approach to deep implicit generative modeling. \emph{CVPR}, 2020.
+\bibitem{circuits} Z. Yu, M. Trapp and K. Kersting. Characteristic circuits. \emph{NeurIPS}, 2023.
+\bibitem{dcpc} E. Sennesh, H. Wu and T. Salvatori. Divide-and-conquer predictive coding: a structured Bayesian inference algorithm. \emph{NeurIPS}, 2024.
+\bibitem{mmd} A. Gretton et al. A kernel two-sample test. \emph{JMLR}, 13:723--773, 2012.
+\bibitem{celeba} Z. Liu et al. Deep learning face attributes in the wild. \emph{ICCV}, 2015.
+\bibitem{clean} G. Parmar, R. Zhang and J.-Y. Zhu. On aliased resizing and surprising subtleties in GAN evaluation. \emph{CVPR}, 2022.
+\bibitem{fid} M. Heusel et al. GANs trained by a two time-scale update rule converge to a local Nash equilibrium. \emph{NeurIPS}, 2017.
+\bibitem{kid} M. Bi\'nkowski et al. Demystifying MMD GANs. \emph{ICLR}, 2018.
+\end{thebibliography}
+\endgroup
+\end{document}
