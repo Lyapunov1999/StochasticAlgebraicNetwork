@@ -1,0 +1,50 @@
+# CelebA originals, splits, caches and local real-image previews
+/data/
+**/img_align_celeba/
+
+# Experiment outputs: publish only the two summary tables and comparison grid.
+# Keep individual run directories local so a fresh clone can train from scratch.
+/runs/*
+!/runs/results.csv
+!/runs/literature.csv
+!/runs/all_fixed.png
+
+# Checkpoints, pretrained weights, tensor caches and packaged exports
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.npy
+*.npz
+*.zip
+/CelebA32_results.sha256
+
+# Project-local dependencies and temporary files
+/.deps/
+/.report/
+/.uv-metrics/
+/tmp/
+*.log
+*.tmp
+*.partial
+
+# Python environments and caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# Local credentials, editor settings and OS metadata
+.env
+.env.*
+!.env.example
+kaggle.json
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
