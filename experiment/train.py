@@ -8,7 +8,8 @@ from cf_random_sum_cnn import ecf, generator, validation_bank
 from .model import Generator
 
 DATA = Path('data')
-VARIANTS = {'A': (.05, .25), 'B': (.05, 0.), 'D': (0., 0.), 'E': (0., .25), 'R': (.05, .25)}
+VARIANTS = {'A': (.05, .25), 'B': (.05, 0.), 'D': (0., 0.), 'E': (0., .25), 'R': (.05, .25),
+            'G': (.05, .25)}
 
 def setup():
     torch.set_num_threads(6)
@@ -142,7 +143,12 @@ def train(args):
     x,valid=load('train'),norm(load('val'))
     assert len(valid)==2000 and len(x) in (162770,20000)
     drop,extra=VARIANTS[args.variant]
-    model=Generator(drop,extra).cuda()
+    grouped = args.variant == 'G'
+    if grouped:
+        from .grouped_cnn import Generator as GroupedGenerator, inventory
+        model = GroupedGenerator(drop, extra).cuda()
+    else:
+        model=Generator(drop,extra).cuda()
     with torch.no_grad():
         model.rgb.bias.copy_(x.sum((0,2,3),dtype=torch.float64)/(len(x)*1024*127.5)-1)
     cal=calibrate(x,out)
@@ -156,13 +162,28 @@ def train(args):
              params=sum(p.numel() for p in model.parameters()),rgb_init=model.rgb.bias.tolist(),
              manifests=json.loads((DATA/'audit.json').read_text(encoding='utf8'))['files'],
              capture=not args.eager)
+    if grouped:
+        from prepare import sha256file
+        baseline = json.loads(Path('runs/A/config.json').read_text())
+        for key in ('manifests', 'calibration', 'seeds', 'rgb_init', 'steps', 'anneal',
+                    'lr', 'betas', 'eps', 'batch', 'freq', 'drop', 'extra', 'train_lo'):
+            assert cfg[key] == baseline[key], key
+        for split, count in [('train',162770), ('val',2000), ('test',10000), ('reference',10000)]:
+            spec = cfg['manifests'][split]
+            assert spec['shape'] == [count,3,32,32]
+            assert sha256file(DATA/f'{split}.npy') == spec['npy_sha256']
+            assert sha256file(DATA/f'{split}.txt') == spec['manifest_sha256']
+        cfg.update(inventory=inventory(model), readout_init=model.readout(), clip=1.,
+                   sample_seed=217, tf32=False, deterministic=True)
+        print(json.dumps(cfg['inventory'], indent=2), flush=True)
     (out/'config.json').write_text(json.dumps(cfg,indent=2))
     print(args.variant,cal,model.rgb.bias,flush=True)
     engine=Step(model,x,not args.eager)
     start_step,best,best_step,offset=0,math.inf,None,0.
     if args.resume:
         prev=torch.load(args.resume,map_location='cpu',weights_only=True)
-        for key in ('variant','manifests','calibration','steps','anneal','seeds'):
+        for key in ('variant','manifests','calibration','steps','anneal','seeds',
+                    'drop','extra','train_lo','params','batch','freq','betas','lr','eps'):
             assert prev['config'][key]==cfg[key]
         engine.restore(prev)
         start_step,best,best_step,offset=prev['step'],prev['best'],prev['best_step'],prev['elapsed_sec']
@@ -184,6 +205,16 @@ def train(args):
             if k%100 and k not in (start_step,args.stop): continue
             row=logrow(engine,k if k>start_step else 0,sigma)
             row['step']=k
+            if grouped:
+                updated = k > start_step
+                row['pred_abs'] = engine.pred.abs().mean().item() if updated else ''
+                row['data_abs'] = engine.target.abs().mean().item() if updated else ''
+                for name, param in model.named_parameters():
+                    row['grad_'+name] = (param.grad.norm().item()*max(1.,row['grad_norm']+1e-6)
+                                         if updated else '')
+                if updated and (not math.isfinite(row['loss']) or
+                                not all(math.isfinite(v) for v in row.values())):
+                    raise FloatingPointError(row)
             if k%500==0 or k in (100,start_step,args.stop):
                 ims=preview(model)
                 grid(pixels(ims),out/f'grid_{k:06d}.png')
@@ -192,11 +223,15 @@ def train(args):
                 with torch.no_grad():
                     val=[(model.cf(t)-target).abs().square().mean().item() for t,target in bank]
                 score=sum(val)/3
+                if not math.isfinite(score):
+                    raise FloatingPointError(val)
                 row.update(zip(['coarse','mid','fine','mean'],val+[score]))
                 if k and k%500==0 and score<best: best,best_step=score,k
                 print(k,'CF',np.round(val,6),'mean',round(score,6),'best',best_step,'sec',round(time.perf_counter()-start,2),flush=True)
                 payload=dict(**engine.state(),config=cfg,step=k,best=best,best_step=best_step,
                              validation=val,elapsed_sec=offset+time.perf_counter()-start)
+                if grouped:
+                    payload['readout'] = model.readout()
                 if k==best_step: save(payload,out/'best.pt')
                 save(payload,out/'last.pt')
             row.update(elapsed_sec=offset+time.perf_counter()-start,peak_MiB=torch.cuda.max_memory_allocated()/2**20)

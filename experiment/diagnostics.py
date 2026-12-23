@@ -72,7 +72,12 @@ def probes(real):
     return result
 
 @torch.no_grad()
-def main():
+def main(labels=LABELS, *, output=ROOT, cf_chunk=None, color_stats=False):
+    def predict(model, t):
+        if cf_chunk is None or len(t) <= cf_chunk:
+            return model.cf(t)
+        return torch.cat([model.cf(part) for part in t.split(cf_chunk)])
+
     setup()
     test,train=load('test'),load('train')
     real=norm(test)
@@ -85,11 +90,11 @@ def main():
         t=z/(math.sqrt(2)*s)
         bank.append((t,ecf(real,t)))
     rows=[]
-    local=ROOT/'nearest_local'
-    local.mkdir(exist_ok=True)
+    local=output/'nearest_local'
+    local.mkdir(parents=True,exist_ok=True)
     names=Path('data/train.txt').read_text().splitlines()
     nnrows=[]
-    for label in ['test','reference']+LABELS:
+    for label in ['test','reference',*labels]:
         row=dict(model=label)
         if label in ('test','reference'):
             u=test if label=='test' else load('reference')
@@ -114,20 +119,27 @@ def main():
             if label!='C/last':
                 val=state['validation']
                 row.update(zip(['val_hi','val_mid','val_lo','val_mean'],val+[sum(val)/3]))
-                scores=[(model.cf(t)-target).abs().square().mean().item() for t,target in bank]
+                scores=[(predict(model,t)-target).abs().square().mean().item() for t,target in bank]
                 row.update(zip(['test_hi','test_mid','test_lo','test_mean'],scores+[sum(scores)/3]))
                 for key,(t,target) in local_bank.items():
-                    row[key+'_analytic']=(model.cf(t)-target).abs().square().mean().item()
+                    row[key+'_analytic']=(predict(model,t)-target).abs().square().mean().item()
                 # Monte Carlo check of the trained sampler, not a training target.
                 t=torch.cat([bank[2][0][:32]]+[b[0][:16].flatten(1) for b in local_bank.values()])
-                truth=model.cf(t)
+                truth=predict(model,t)
                 torch.manual_seed(617)
                 empirical=sum(ecf(model.sample(128),t) for _ in range(64))/64
                 row['sampler_rmse_8192']=(truth-empirical).abs().square().mean().sqrt().item()
                 row['expected_8192']=((1-truth.abs().square()).mean()/8192).sqrt().item()
                 assert row['sampler_rmse_8192']<3*row['expected_8192']
         row.update(stats(u))
-        row['mean_rmse']=(norm(u).mean(0)-real.mean(0)).square().mean().sqrt().item()
+        x=norm(u)
+        row['mean_rmse']=(x.mean(0)-real.mean(0)).square().mean().sqrt().item()
+        if color_stats:
+            # As with stats(), these are on the quantized RGB data in [-1, 1].
+            sd,mean=torch.std_mean(x,dim=(0,2,3))
+            row.update({f'mean_{c}':v for c,v in zip('rgb',mean.tolist())})
+            row.update({f'std_{c}':v for c,v in zip('rgb',sd.tolist())})
+        del x
         ids,d,n=nearest(u[:64],train)
         row.update(nn_mean=d.mean(),nn_sd=d.std(ddof=1),nn_exact=int((d==0).sum()))
         row.update(zip(['nn_min','nn_q05','nn_median','nn_q95','nn_max'],np.quantile(d,[0,.05,.5,.95,1])))
@@ -136,7 +148,7 @@ def main():
         pairs(u[:64],n,local/(label.replace('/','_')+'.png'))
         print(label,row,flush=True)
         rows.append(row)
-    dump(rows,ROOT/'diagnostics.csv')
+    dump(rows,output/'diagnostics.csv')
     dump(nnrows,local/'matches.csv')
 
 if __name__=='__main__': main()

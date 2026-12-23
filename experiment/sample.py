@@ -5,7 +5,10 @@ from .train import setup, Generator, grid, preview, pixels, torch, np, Path, Ima
 def read_model(path):
     state=torch.load(path,map_location='cpu',weights_only=True)
     c=state['config']
-    if 'drop' in c:
+    if c.get('variant') == 'G':
+        from .grouped_cnn import Generator as GroupedGenerator
+        model=GroupedGenerator(c['drop'],c['extra'])
+    elif 'drop' in c:
         model=Generator(c['drop'],c['extra'])
     else:
         from dcgan import Generator as DCGAN

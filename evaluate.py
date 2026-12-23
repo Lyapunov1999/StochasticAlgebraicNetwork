@@ -139,12 +139,12 @@ def kid(real, fake, times=SUBSETS, size=SUBSIZE):
     return torch.stack(estimates).cpu().numpy()
 
 
-def check(model, workers):
+def check(model, workers, cache=CACHE):
     # Exercise both buffers, a short last batch and the official PNG path.
     rng = np.random.default_rng(123)
     images = rng.integers(0, 256, (21, 3, 32, 32), dtype=np.uint8)
     feats = extract(images, model, 8, workers)
-    with tempfile.TemporaryDirectory(dir=CACHE) as folder:
+    with tempfile.TemporaryDirectory(dir=cache) as folder:
         paths = [Path(folder) / f"{i}.png" for i in range(len(images))]
         for path, x in zip(paths, images):
             Image.fromarray(x.transpose(1, 2, 0)).save(path)
@@ -168,9 +168,13 @@ def check(model, workers):
                           weights_sha256=WEIGHT_HASH), indent=2))
 
 
-def get_features(path, config, model, args):
+def get_features(path, config, model, args, cache=CACHE):
     key = digest(path)
     cache_file = CACHE / f"{config}_{key}.npy"
+    # Shared content-addressed features may be read by an isolated comparison.
+    # All new features and KID draws go only to the designated output tree.
+    if not cache_file.exists():
+        cache_file = cache / cache_file.name
     if not cache_file.exists():
         images = np.load(path, allow_pickle=False, mmap_mode="r")
         if images.shape != (N, 3, 32, 32) or images.dtype != np.uint8:
@@ -201,20 +205,21 @@ def source(token):
 
 
 @torch.no_grad()
-def main():
+def main(argv=None, *, output=OUT):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("runs", nargs="*", help="reference, A/last, A/best, runs/B/last/images.npy, ...")
     parser.add_argument("--check", action="store_true", help="check on synthetic data only")
     parser.add_argument("--workers", type=int, default=6)
     parser.add_argument("--batch", type=int, default=80)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if not args.runs and not args.check:
         parser.error("Specify run names or --check.")
     torch.set_num_threads(4)
     torch.backends.cudnn.allow_tf32 = torch.backends.cuda.matmul.allow_tf32 = False
-    CACHE.mkdir(parents=True, exist_ok=True)
+    cache = output / "features"
+    cache.mkdir(parents=True, exist_ok=True)
     if args.check:
-        return check(load_model(8, 21), args.workers)
+        return check(load_model(8, 21), args.workers, cache)
     model = load_model(args.batch, N)
     protocol = dict(clean_fid=version("clean-fid"), torch=str(torch.__version__),
                     torchvision=version("torchvision"), pillow=PIL.__version__, numpy=np.__version__,
@@ -227,21 +232,21 @@ def main():
                     kid="unbiased (1+x.y/2048)^3, float32 products, float64 sums, std ddof=1",
                     kid_seed=SEED, kid_subsets=SUBSETS, kid_n=SUBSIZE, replace=False)
     config = hashlib.sha256(json.dumps(protocol, sort_keys=True).encode()).hexdigest()[:16]
-    table = OUT / "external.csv"
-    with (OUT / "evaluate_commands.txt").open("a", encoding="utf-8") as log:
+    table = output / "external.csv"
+    with (output / "evaluate_commands.txt").open("a", encoding="utf-8") as log:
         print(subprocess.list2cmdline([sys.executable, *sys.argv]), file=log)
     rows = {}
     if table.exists():
         with table.open(encoding="utf-8", newline="") as file:
             rows = {row["model"]: row for row in csv.DictReader(file)}
-    real, real_hash = get_features(Path("data/test.npy"), config, model, args)
+    real, real_hash = get_features(Path("data/test.npy"), config, model, args, cache)
     if any(row["protocol"] != config or row["test_sha256"] != real_hash for row in rows.values()):
         raise ValueError("Existing results use a different protocol/test set; do not merge.")
-    (OUT / "external.json").write_text(json.dumps(protocol, indent=2), encoding="utf-8")
+    (output / "external.json").write_text(json.dumps(protocol, indent=2), encoding="utf-8")
     ref = reference_stats(real)
     for token in args.runs:
         name, path = source(token)
-        fake, key = get_features(path, config, model, args)
+        fake, key = get_features(path, config, model, args, cache)
         if name in rows and rows[name]["images_sha256"] != key:
             raise ValueError(f"{name} changed: use a new run directory.")
         distance = frechet(ref, fake)
@@ -253,7 +258,7 @@ def main():
                    test_sha256=real_hash, images_sha256=key)
         print(json.dumps(row), flush=True)
         rows[name] = row
-        np.savetxt(CACHE / f"kid_{config}_{key}.csv", estimates, header="kid", comments="")
+        np.savetxt(cache / f"kid_{config}_{key}.csv", estimates, header="kid", comments="")
         temp = table.with_suffix(".tmp")
         with temp.open("w", newline="", encoding="utf-8") as file:
             writer = csv.DictWriter(file, fieldnames=list(row))
